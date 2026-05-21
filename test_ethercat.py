@@ -2,9 +2,11 @@
 import pysoem
 import time
 import sys
-import threading
 import os
 
+# 1 1 1 1 1 1 1 1 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0
+
+# 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
 class GL9086Fast:
     def __init__(self):
@@ -12,8 +14,6 @@ class GL9086Fast:
         self.slave = None
         self.outputs = [0] * 80
         self.cache = [0] * 10
-        self.running = False
-        self.write_thread = None
 
         self.byte_map = [
             (0x7060, 1), (0x7060, 2),
@@ -38,7 +38,6 @@ class GL9086Fast:
             name = ad.name.decode() if isinstance(ad.name, bytes) else ad.name
             print(f"  [{i}] {name}")
 
-        # Выбор интерфейса
         while True:
             try:
                 choice = int(input("\nВыберите номер интерфейса: "))
@@ -64,10 +63,6 @@ class GL9086Fast:
         print(f"\nПодключено: {self.slave.name}")
 
         # Переход в SAFEOP
-        self.master.state = pysoem.PREOP_STATE
-        self.master.write_state()
-        time.sleep(0.3)
-
         self.master.state = pysoem.SAFEOP_STATE
         self.master.write_state()
         time.sleep(0.3)
@@ -80,53 +75,43 @@ class GL9086Fast:
             except:
                 self.cache[i] = 0
 
-        # Запускаем фоновую запись
-        self.running = True
-        self.write_thread = threading.Thread(target=self._write_loop, daemon=True)
-        self.write_thread.start()
-
         return True
 
-    def _write_loop(self):
-        while self.running:
-            new_bytes = [0] * 10
-            for i in range(80):
-                if self.outputs[i]:
-                    new_bytes[i // 8] |= (1 << (i % 8))
+    def write_outputs(self):
+        """Запись только изменившихся байтов"""
+        new_bytes = [0] * 10
+        for i in range(80):
+            if self.outputs[i]:
+                new_bytes[i // 8] |= (1 << (i % 8))
 
-            for i in range(10):
-                if new_bytes[i] != self.cache[i]:
-                    idx, sub = self.byte_map[i]
-                    self.slave.sdo_write(idx, sub, bytes([new_bytes[i]]))
-                    self.cache[i] = new_bytes[i]
-
-            time.sleep(0.002)
+        for i in range(10):
+            if new_bytes[i] != self.cache[i]:
+                idx, sub = self.byte_map[i]
+                self.slave.sdo_write(idx, sub, bytes([new_bytes[i]]))
+                self.cache[i] = new_bytes[i]
 
     def set_array(self, arr):
+        """Установить массив из 80 значений (0/1) и сразу записать"""
         if len(arr) != 80:
             print(f"Ошибка: нужно 80 значений, получено {len(arr)}")
             return
         for i in range(80):
             self.outputs[i] = 1 if arr[i] else 0
+
+        self.write_outputs()
         print(f"Установлено: {sum(self.outputs)} выходов включено")
 
     def disconnect(self):
-        self.running = False
-        if self.write_thread:
-            self.write_thread.join(timeout=1)
         if self.master:
+            # Выключаем всё
             for i in range(80):
                 self.outputs[i] = 0
-            # Последняя запись
-            new_bytes = [0] * 10
-            for i in range(10):
-                if new_bytes[i] != self.cache[i]:
-                    idx, sub = self.byte_map[i]
-                    self.slave.sdo_write(idx, sub, bytes([new_bytes[i]]))
-                    self.cache[i] = new_bytes[i]
+            self.write_outputs()
+
             self.master.state = pysoem.INIT_STATE
             self.master.write_state()
             self.master.close()
+            print("Отключено")
 
 
 def parse_array(s):
